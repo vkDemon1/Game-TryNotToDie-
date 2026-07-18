@@ -61,9 +61,19 @@ Can you survive all 8 levels, or will you succumb to the devious level design?
 
 ---
 
-## 🛠️ Requirements & Installation
+## 🎮 Quick Play (No Installation Required)
 
-Before running the game, ensure you have Python 3.x and Pygame installed.
+The easiest way to play the game is to download the standalone executable. You do not need Python or any other dependencies installed!
+
+1. Go to the **Releases** page on the right sidebar of this repository.
+2. Download the `TryNotToDie.exe` file from the latest release.
+3. Double-click the downloaded `.exe` file to play instantly!
+
+---
+
+## 🛠️ Running from Source (For Developers)
+
+If you prefer to run the game from source, ensure you have Python 3.x and Pygame installed.
 
 ### 1. Clone the Repository
 ```bash
