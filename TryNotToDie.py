@@ -44,11 +44,13 @@ font_small = pygame.font.SysFont(None, 24)
 SAVE_FILE = "save_data.json"
 
 def load_save_data():
-    default_data = {"best_times": {}, "best_total_time": None, "total_deaths": 0}
+    default_data = {"best_times": {}, "best_total_time": None, "total_deaths": 0, "total_coins": 0}
     if os.path.exists(SAVE_FILE):
         try:
             with open(SAVE_FILE, "r") as f:
-                return json.load(f)
+                data = json.load(f)
+                if "total_coins" not in data: data["total_coins"] = 0
+                return data
         except Exception:
             return default_data
     return default_data
@@ -70,6 +72,8 @@ victory_sound = None
 click_sound = None
 bounce_sound = None
 crumble_sound = None
+coin_sound = None
+dash_sound = None
 
 try:
     pygame.mixer.init(frequency=22050, size=-16, channels=1)
@@ -168,6 +172,35 @@ def generate_crumble_sound():
         data.append(int(val * amplitude))
     return pygame.mixer.Sound(buffer=data)
 
+def generate_coin_sound():
+    sample_rate = 22050
+    duration = 0.1
+    num_samples = int(sample_rate * duration)
+    data = array.array('h')
+    for i in range(num_samples):
+        t = float(i) / num_samples
+        freq = 800 + t * 400
+        val = math.sin(2 * math.pi * freq * (float(i) / sample_rate))
+        decay = 1.0 - t
+        amplitude = 32767 * 0.15 * decay
+        data.append(int(val * amplitude))
+    return pygame.mixer.Sound(buffer=data)
+
+def generate_dash_sound():
+    sample_rate = 22050
+    duration = 0.15
+    num_samples = int(sample_rate * duration)
+    data = array.array('h')
+    for i in range(num_samples):
+        t = float(i) / num_samples
+        freq = 300 - t * 200
+        val = random.uniform(-1.0, 1.0) * 0.5 + math.sin(2 * math.pi * freq * (float(i) / sample_rate)) * 0.5
+        decay = 1.0 - t
+        amplitude = 32767 * 0.1 * decay
+        data.append(int(val * amplitude))
+    return pygame.mixer.Sound(buffer=data)
+
+
 if sound_enabled:
     try:
         jump_sound = generate_jump_sound()
@@ -176,6 +209,8 @@ if sound_enabled:
         click_sound = generate_click_sound()
         bounce_sound = generate_bounce_sound()
         crumble_sound = generate_crumble_sound()
+        coin_sound = generate_coin_sound()
+        dash_sound = generate_dash_sound()
     except Exception as e:
         print(f"Error synthesizing sound: {e}")
         sound_enabled = False
@@ -202,6 +237,10 @@ class Player:
         self.blink_timer = random.randint(100, 200)
         self.is_blinking = False
         self.riding_platform = None
+        self.dash_cooldown = 0
+        self.is_dashing = False
+        self.dash_timer = 0
+        self.facing_right = True
 
     def move(self, dx, dy, platforms, invisible_blocks=[]):
         # Apply riding platform velocity horizontally & vertically if on one
@@ -300,8 +339,27 @@ class Player:
         target_dx = 0
         if keys[pygame.K_LEFT] or keys[pygame.K_a]:
             target_dx = -self.speed
+            self.facing_right = False
         if keys[pygame.K_RIGHT] or keys[pygame.K_d]:
             target_dx = self.speed
+            self.facing_right = True
+
+        if self.dash_cooldown > 0:
+            self.dash_cooldown -= 1
+            
+        if (keys[pygame.K_LSHIFT] or keys[pygame.K_RSHIFT] or keys[pygame.K_z]) and self.dash_cooldown == 0 and not self.is_dashing:
+            self.is_dashing = True
+            self.dash_timer = 12
+            self.dash_cooldown = 60
+            self.vel_y = 0
+            play_sfx(dash_sound)
+            
+        if self.is_dashing:
+            target_dx = 15.0 if self.facing_right else -15.0
+            self.vel_y = 0
+            self.dash_timer -= 1
+            if self.dash_timer <= 0:
+                self.is_dashing = False
 
         if target_dx != 0:
             self.vel_x += (target_dx - self.vel_x) * self.accel
@@ -360,6 +418,9 @@ class Player:
         self.squish_x = 1.0
         self.squish_y = 1.0
         self.riding_platform = None
+        self.dash_cooldown = 0
+        self.is_dashing = False
+        self.dash_timer = 0
         
     def draw(self, surface):
         w = int(self.rect.width * self.squish_x)
@@ -371,7 +432,7 @@ class Player:
             draw_rect = pygame.Rect(cx - w // 2, cy - h, w, h)
         else:
             draw_rect = pygame.Rect(cx - w // 2, cy, w, h)
-        
+            
         # Player Body
         pygame.draw.rect(surface, BLUE, draw_rect, border_radius=4)
         pygame.draw.rect(surface, WHITE, draw_rect, 2, border_radius=4)
@@ -393,10 +454,14 @@ class Player:
 
 class TrollSpike:
     def __init__(self, x, y, width=40, height=40, is_fake=False):
-        self.rect = pygame.Rect(x, y, width, height)
-        self.is_visible = is_fake
+        self.orig_y = y
+        self.rect = pygame.Rect(x, y + height, width, height)
+        self.trigger_rect = pygame.Rect(x - 20, y - 60, width + 40, height + 60)
         self.is_fake = is_fake
+        self.state = "HIDDEN"
         self.discovered = False
+        self.width = width
+        self.height = height
         
         self.surf_opaque = pygame.Surface((width, height), pygame.SRCALPHA)
         color = GREEN if is_fake else RED
@@ -407,24 +472,71 @@ class TrollSpike:
         self.surf_semi = pygame.Surface((width, height), pygame.SRCALPHA)
         pygame.draw.polygon(self.surf_semi, (*color, 100), points)
 
+    def update(self, player):
+        if self.state == "HIDDEN" and not self.is_fake:
+            if self.trigger_rect.colliderect(player.rect) and not player.is_dashing:
+                self.state = "POPPING"
+                play_sfx(click_sound)
+        
+        if self.state == "POPPING":
+            self.rect.y -= 12
+            if self.rect.y <= self.orig_y:
+                self.rect.y = self.orig_y
+                self.state = "UP"
+
     def check_collision(self, player_rect):
-        if self.rect.colliderect(player_rect):
-            self.is_visible = True
-            if not self.is_fake:
+        if not self.is_fake and (self.state == "POPPING" or self.state == "UP"):
+            # Shrink collision box slightly to make it fairer
+            hitbox = self.rect.inflate(-8, -8)
+            if hitbox.colliderect(player_rect):
                 self.discovered = True
                 return True
         return False
 
     def reset(self):
-        if not self.is_fake and not self.discovered:
-            self.is_visible = False
+        if not self.is_fake:
+            self.state = "HIDDEN"
+            self.rect.y = self.orig_y + self.height
+            self.discovered = False
 
     def draw(self, surface):
-        if self.is_visible or self.discovered:
-            if self.discovered and not self.is_fake:
-                surface.blit(self.surf_semi, self.rect.topleft)
+        if self.is_fake:
+            surface.blit(self.surf_opaque, (self.rect.x, self.orig_y))
+        elif self.state != "HIDDEN" or self.discovered:
+            if self.discovered:
+                surface.blit(self.surf_semi, (self.rect.x, self.orig_y))
             else:
                 surface.blit(self.surf_opaque, self.rect.topleft)
+
+class Coin:
+    def __init__(self, x, y):
+        self.rect = pygame.Rect(x, y, 20, 20)
+        self.collected = False
+        self.start_y = y
+        self.timer = random.uniform(0, 10)
+        
+    def update(self, player):
+        if not self.collected:
+            self.timer += 0.1
+            self.rect.y = self.start_y + math.sin(self.timer) * 5
+            if self.rect.colliderect(player.rect):
+                self.collected = True
+                play_sfx(coin_sound)
+                global save_data
+                save_data["total_coins"] = save_data.get("total_coins", 0) + 1
+                return True
+        return False
+        
+    def reset(self):
+        self.collected = False
+        self.rect.y = self.start_y
+        
+    def draw(self, surface):
+        if not self.collected:
+            w = 20 * abs(math.cos(self.timer * 0.5))
+            if w > 2:
+                pygame.draw.ellipse(surface, GOLD, (self.rect.centerx - w/2, self.rect.y, w, 20))
+                pygame.draw.ellipse(surface, WHITE, (self.rect.centerx - w/2, self.rect.y, w, 20), 2)
 
 class FakeOutDrop:
     def __init__(self, x, y, width=40, height=40):
@@ -630,6 +742,7 @@ class SpringPad:
     def draw(self, surface):
         h = self.rect.height - (self.anim // 2)
         draw_rect = pygame.Rect(self.rect.x, self.rect.bottom - h, self.rect.width, h)
+        
         pygame.draw.rect(surface, PURPLE, draw_rect, border_radius=4)
         pygame.draw.rect(surface, GOLD, draw_rect, 2, border_radius=4)
 
@@ -858,7 +971,8 @@ def load_level_1():
     ]
     drops = [FakeOutDrop(300, HEIGHT - 300)]
     goal = Goal(730, HEIGHT - 100, 40, 60)
-    return platforms, traps, [], drops, [], [], [], [], [], None, goal
+    coins = [Coin(400, HEIGHT - 120), Coin(600, HEIGHT - 120)]
+    return platforms, traps, [], drops, [], [], [], [], [], None, goal, coins
 
 def load_level_2():
     platforms = [
@@ -874,7 +988,8 @@ def load_level_2():
     ]
     drops = [FakeOutDrop(590, HEIGHT - 450)]
     goal = Goal(730, HEIGHT - 320, 40, 60, is_teleporting=True, tp_x=10, tp_y=HEIGHT - 100, tp_dist=200)
-    return platforms, traps, blocks, drops, [], [], [], [], [], None, goal
+    coins = [Coin(350, HEIGHT - 120), Coin(600, HEIGHT - 200)]
+    return platforms, traps, blocks, drops, [], [], [], [], [], None, goal, coins
 
 def load_level_3():
     platforms = [
@@ -892,7 +1007,8 @@ def load_level_3():
     ]
     traps = [TrollSpike(250, HEIGHT - 80)] 
     goal = Goal(730, HEIGHT - 210, 40, 60)
-    return platforms, traps, [], [], spawners, [], [], [], [], None, goal
+    coins = [Coin(260, HEIGHT - 80), Coin(460, HEIGHT - 80)]
+    return platforms, traps, [], [], spawners, [], [], [], [], None, goal, coins
 
 def load_level_4():
     platforms = [
@@ -914,7 +1030,8 @@ def load_level_4():
         TrollSpike(260, HEIGHT - 80)
     ]
     goal = Goal(710, HEIGHT - 310, 40, 60)
-    return platforms, traps, [], [], [], moving_plats, crumbling, springs, [], None, goal
+    coins = [Coin(220, HEIGHT - 150), Coin(550, HEIGHT - 180)]
+    return platforms, traps, [], [], [], moving_plats, crumbling, springs, [], None, goal, coins
 
 def load_level_5():
     platforms = [
@@ -937,7 +1054,8 @@ def load_level_5():
     traps = [
         TrollSpike(420, HEIGHT - 140)
     ]
-    return platforms, traps, [], [], [], moving_plats, crumbling, springs, [], mimic, real_goal
+    coins = [Coin(430, HEIGHT - 180)]
+    return platforms, traps, [], [], [], moving_plats, crumbling, springs, [], mimic, real_goal, coins
 
 def load_level_6():
     platforms = [
@@ -954,7 +1072,8 @@ def load_level_6():
         TrollSpike(460, HEIGHT - 200) 
     ]
     goal = Goal(710, HEIGHT - 280, 40, 60)
-    return platforms, traps, [], drops, [], [], [], [], [], None, goal
+    coins = [Coin(230, HEIGHT - 120), Coin(420, HEIGHT - 200)]
+    return platforms, traps, [], drops, [], [], [], [], [], None, goal, coins
 
 def load_level_7():
     platforms = [
@@ -975,7 +1094,8 @@ def load_level_7():
         ProjectileSpawner(750, 80, interval_frames=130, speed_x=-3.5)
     ]
     goal = Goal(710, HEIGHT - 100, 40, 60)
-    return platforms, traps, [], [], spawners, [], [], [], grav_zones, None, goal
+    coins = [Coin(340, 40), Coin(600, 70)]
+    return platforms, traps, [], [], spawners, [], [], [], grav_zones, None, goal, coins
 
 def load_level_8():
     platforms = [
@@ -1007,7 +1127,8 @@ def load_level_8():
     spawners = [
         ProjectileSpawner(750, 180, interval_frames=140, speed_x=-4)
     ]
-    return platforms, traps, [], [], spawners, moving_plats, crumbling, springs, grav_zones, mimic, real_goal
+    coins = [Coin(400, 70), Coin(390, HEIGHT - 120)]
+    return platforms, traps, [], [], spawners, moving_plats, crumbling, springs, grav_zones, mimic, real_goal, coins
 
 # --- Initialization ---
 state = "MENU"
@@ -1018,13 +1139,16 @@ total_deaths_session = 0
 
 player = Player(WIDTH // 2, HEIGHT - 100)
 menu_plats, easy_door, hard_door = load_menu()
-lvl_plats, lvl_traps, lvl_blocks, lvl_drops, lvl_spawners, lvl_moving, lvl_crumbling, lvl_springs, lvl_grav, lvl_mimic, lvl_goal = [], [], [], [], [], [], [], [], [], None, None
+lvl_plats, lvl_traps, lvl_blocks, lvl_drops, lvl_spawners, lvl_moving, lvl_crumbling, lvl_springs, lvl_grav, lvl_mimic, lvl_goal, lvl_coins = [], [], [], [], [], [], [], [], [], None, None, []
 
 fireworks = []
 death_particles = []
 trail_particles = []
 ambient_particles = [AmbientParticle() for _ in range(25)]
 screen_shake = 0
+transition_state = None
+transition_timer = 0
+transition_target = None
 
 # Timers
 level_start_time = 0
@@ -1036,25 +1160,25 @@ banner_text = ""
 banner_timer = 0
 
 def load_level(lvl_num):
-    global lvl_plats, lvl_traps, lvl_blocks, lvl_drops, lvl_spawners, lvl_moving, lvl_crumbling, lvl_springs, lvl_grav, lvl_mimic, lvl_goal
+    global lvl_plats, lvl_traps, lvl_blocks, lvl_drops, lvl_spawners, lvl_moving, lvl_crumbling, lvl_springs, lvl_grav, lvl_mimic, lvl_goal, lvl_coins
     global level_start_time, level_elapsed_time, banner_text, banner_timer
     
     if lvl_num == 1:
-        lvl_plats, lvl_traps, lvl_blocks, lvl_drops, lvl_spawners, lvl_moving, lvl_crumbling, lvl_springs, lvl_grav, lvl_mimic, lvl_goal = load_level_1()
+        lvl_plats, lvl_traps, lvl_blocks, lvl_drops, lvl_spawners, lvl_moving, lvl_crumbling, lvl_springs, lvl_grav, lvl_mimic, lvl_goal, lvl_coins = load_level_1()
     elif lvl_num == 2:
-        lvl_plats, lvl_traps, lvl_blocks, lvl_drops, lvl_spawners, lvl_moving, lvl_crumbling, lvl_springs, lvl_grav, lvl_mimic, lvl_goal = load_level_2()
+        lvl_plats, lvl_traps, lvl_blocks, lvl_drops, lvl_spawners, lvl_moving, lvl_crumbling, lvl_springs, lvl_grav, lvl_mimic, lvl_goal, lvl_coins = load_level_2()
     elif lvl_num == 3:
-        lvl_plats, lvl_traps, lvl_blocks, lvl_drops, lvl_spawners, lvl_moving, lvl_crumbling, lvl_springs, lvl_grav, lvl_mimic, lvl_goal = load_level_3()
+        lvl_plats, lvl_traps, lvl_blocks, lvl_drops, lvl_spawners, lvl_moving, lvl_crumbling, lvl_springs, lvl_grav, lvl_mimic, lvl_goal, lvl_coins = load_level_3()
     elif lvl_num == 4:
-        lvl_plats, lvl_traps, lvl_blocks, lvl_drops, lvl_spawners, lvl_moving, lvl_crumbling, lvl_springs, lvl_grav, lvl_mimic, lvl_goal = load_level_4()
+        lvl_plats, lvl_traps, lvl_blocks, lvl_drops, lvl_spawners, lvl_moving, lvl_crumbling, lvl_springs, lvl_grav, lvl_mimic, lvl_goal, lvl_coins = load_level_4()
     elif lvl_num == 5:
-        lvl_plats, lvl_traps, lvl_blocks, lvl_drops, lvl_spawners, lvl_moving, lvl_crumbling, lvl_springs, lvl_grav, lvl_mimic, lvl_goal = load_level_5()
+        lvl_plats, lvl_traps, lvl_blocks, lvl_drops, lvl_spawners, lvl_moving, lvl_crumbling, lvl_springs, lvl_grav, lvl_mimic, lvl_goal, lvl_coins = load_level_5()
     elif lvl_num == 6:
-        lvl_plats, lvl_traps, lvl_blocks, lvl_drops, lvl_spawners, lvl_moving, lvl_crumbling, lvl_springs, lvl_grav, lvl_mimic, lvl_goal = load_level_6()
+        lvl_plats, lvl_traps, lvl_blocks, lvl_drops, lvl_spawners, lvl_moving, lvl_crumbling, lvl_springs, lvl_grav, lvl_mimic, lvl_goal, lvl_coins = load_level_6()
     elif lvl_num == 7:
-        lvl_plats, lvl_traps, lvl_blocks, lvl_drops, lvl_spawners, lvl_moving, lvl_crumbling, lvl_springs, lvl_grav, lvl_mimic, lvl_goal = load_level_7()
+        lvl_plats, lvl_traps, lvl_blocks, lvl_drops, lvl_spawners, lvl_moving, lvl_crumbling, lvl_springs, lvl_grav, lvl_mimic, lvl_goal, lvl_coins = load_level_7()
     elif lvl_num == 8:
-        lvl_plats, lvl_traps, lvl_blocks, lvl_drops, lvl_spawners, lvl_moving, lvl_crumbling, lvl_springs, lvl_grav, lvl_mimic, lvl_goal = load_level_8()
+        lvl_plats, lvl_traps, lvl_blocks, lvl_drops, lvl_spawners, lvl_moving, lvl_crumbling, lvl_springs, lvl_grav, lvl_mimic, lvl_goal, lvl_coins = load_level_8()
 
     banner_text = LEVEL_NAMES[lvl_num - 1]
     banner_timer = 120
@@ -1096,6 +1220,7 @@ while running:
                 for sp in lvl_springs: sp.reset()
                 if lvl_mimic: lvl_mimic.reset()
                 if lvl_goal: lvl_goal.reset()
+                for c in lvl_coins: c.reset()
                 play_sfx(click_sound)
 
             if event.key in [pygame.K_SPACE, pygame.K_UP, pygame.K_w]:
@@ -1172,10 +1297,12 @@ while running:
         
         if lvl_goal: lvl_goal.update(player)
         if lvl_mimic: lvl_mimic.update(player)
+        for c in lvl_coins: c.update(player)
             
         player_dead = player.rect.y > HEIGHT or player.rect.bottom < 0
         
         for trap in lvl_traps:
+            trap.update(player)
             if trap.check_collision(player.rect): player_dead = True
         for drop in lvl_drops:
             drop.update(player)
@@ -1202,7 +1329,7 @@ while running:
             if dp.life <= 0:
                 death_particles.remove(dp)
 
-        if player_dead:
+        if player_dead and transition_state is None:
             lives -= 1
             total_deaths_session += 1
             save_data["total_deaths"] += 1
@@ -1213,21 +1340,14 @@ while running:
             for _ in range(35):
                 death_particles.append(DeathParticle(player.rect.centerx, player.rect.centery))
                 
+            transition_state = "FADE_OUT"
+            transition_timer = 40
             if lives <= 0:
-                state = "GAME_OVER"
+                transition_target = "GAME_OVER"
             else:
-                player.reset_position()
-                for trap in lvl_traps: trap.reset()
-                for b in lvl_blocks: b.reset()
-                for drop in lvl_drops: drop.reset()
-                for s in lvl_spawners: s.reset()
-                for m in lvl_moving: m.reset()
-                for c in lvl_crumbling: c.reset()
-                for sp in lvl_springs: sp.reset()
-                if lvl_mimic: lvl_mimic.reset()
-                if lvl_goal: lvl_goal.reset()
+                transition_target = "RESTART"
 
-        if lvl_goal and player.rect.colliderect(lvl_goal.rect):
+        if lvl_goal and player.rect.colliderect(lvl_goal.rect) and transition_state is None:
             play_sfx(victory_sound)
             level_times[current_level] = level_elapsed_time
             total_run_time += level_elapsed_time
@@ -1238,17 +1358,50 @@ while running:
                 save_data["best_times"][str_lvl] = level_elapsed_time
             save_game_data(save_data)
 
+            transition_state = "FADE_OUT"
+            transition_timer = 40
             if current_level < 8:
-                current_level += 1
-                load_level(current_level)
-                player = Player(50, HEIGHT - 100)
-                trail_particles.clear()
+                transition_target = "NEXT_LEVEL"
             else:
-                # Save total run best time
-                if save_data["best_total_time"] is None or total_run_time < save_data["best_total_time"]:
-                    save_data["best_total_time"] = total_run_time
-                save_game_data(save_data)
-                state = "VICTORY"
+                transition_target = "VICTORY"
+
+        if transition_state == "FADE_OUT":
+            transition_timer -= 1
+            if transition_timer <= 0:
+                if transition_target == "NEXT_LEVEL":
+                    current_level += 1
+                    load_level(current_level)
+                    player = Player(50, HEIGHT - 100)
+                    trail_particles.clear()
+                    transition_state = "FADE_IN"
+                    transition_timer = 40
+                elif transition_target == "RESTART":
+                    player.reset_position()
+                    for trap in lvl_traps: trap.reset()
+                    for b in lvl_blocks: b.reset()
+                    for drop in lvl_drops: drop.reset()
+                    for s in lvl_spawners: s.reset()
+                    for m in lvl_moving: m.reset()
+                    for c in lvl_crumbling: c.reset()
+                    for sp in lvl_springs: sp.reset()
+                    if lvl_mimic: lvl_mimic.reset()
+                    if lvl_goal: lvl_goal.reset()
+                    for c in lvl_coins: c.reset()
+                    transition_state = "FADE_IN"
+                    transition_timer = 40
+                elif transition_target == "GAME_OVER":
+                    state = "GAME_OVER"
+                    transition_state = None
+                elif transition_target == "VICTORY":
+                    if save_data["best_total_time"] is None or total_run_time < save_data["best_total_time"]:
+                        save_data["best_total_time"] = total_run_time
+                    save_game_data(save_data)
+                    state = "VICTORY"
+                    transition_state = None
+        elif transition_state == "FADE_IN":
+            transition_timer -= 1
+            if transition_timer <= 0:
+                transition_state = None
 
     elif state == "VICTORY":
         if random.random() < 0.12:
@@ -1321,6 +1474,7 @@ while running:
         for spawner in lvl_spawners: spawner.draw(game_surf)
         if lvl_mimic: lvl_mimic.draw(game_surf)
         if lvl_goal: lvl_goal.draw(game_surf)
+        for c in lvl_coins: c.draw(game_surf)
             
         for tp in trail_particles: tp.draw(game_surf)
         for dp in death_particles: dp.draw(game_surf)
@@ -1336,7 +1490,7 @@ while running:
 
         # Detailed HUD
         time_str = format_time(level_elapsed_time)
-        hud_text = font_small.render(f"Level: {current_level}/8  |  Time: {time_str}  |  Lives: {lives}  |  Deaths: {total_deaths_session}  |  [R] Restart", True, WHITE)
+        hud_text = font_small.render(f"Level: {current_level}/8  |  Time: {time_str}  |  Lives: {lives}  |  Deaths: {total_deaths_session}  |  Coins: {save_data.get('total_coins', 0)}  |  [R] Restart", True, WHITE)
         game_surf.blit(hud_text, (20, 20))
 
     elif state == "PAUSED":
@@ -1380,6 +1534,12 @@ while running:
         game_surf.blit(stats1, (WIDTH // 2 - stats1.get_width() // 2, box_rect.top + 100))
         game_surf.blit(stats2, (WIDTH // 2 - stats2.get_width() // 2, box_rect.top + 150))
         game_surf.blit(sub, (WIDTH // 2 - sub.get_width() // 2, box_rect.bottom - 40))
+
+    if state == "PLAYING" and transition_state:
+        alpha = int(255 * (1.0 - (transition_timer / 40.0))) if transition_state == "FADE_OUT" else int(255 * (transition_timer / 40.0))
+        overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        overlay.fill((0, 0, 0, alpha))
+        game_surf.blit(overlay, (0, 0))
 
     # Apply Screen Shake
     if screen_shake > 0:
