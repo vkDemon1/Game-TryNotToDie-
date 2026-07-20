@@ -29,22 +29,25 @@ Can you survive all 8 levels, or will you succumb to the devious level design?
     *   **Particle Systems:** Physical death debris shattering, movement trails, and ambient floating background dust.
     *   **Screen Shake & Level Title Cards:** Dynamic translational screen shakes on impacts and slide-in level headers.
 *   **🔊 Procedural Retro SFX Synthesis:**
-    *   Dynamically synthesizes 8-bit sound effects (Jump, Death, Bounce, Crumble, Click, Victory) using Python's standard `math` and `array` libraries (no external WAV/MP3 files required).
+    *   Dynamically synthesizes 8-bit sound effects (Jump, Death, Bounce, Crumble, Click, Victory, Dash, Coin) using Python's standard `math` and `array` libraries (no external WAV/MP3 files required).
 *   **⏱️ Speedrun Timer & Save System:**
     *   Millisecond-accurate stopwatch tracking level times and total run time.
-    *   Local data persistence (`save_data.json`) storing best level records, overall best time, and lifetime death counters.
+    *   Local data persistence (`save_data.json`) storing best level records, overall best time, total coins collected, and lifetime death counters.
+*   **🪙 Collectible Coins:**
+    *   Explore and collect hidden coins scattered across all 8 levels for an extra challenge.
 *   **⏸️ Pause Menu & Quick-Restart:**
     *   In-game Pause overlay (`ESC` or `P`) with options to restart, toggle audio, or quit.
     *   Instant retry hotkey (`R`) for seamless speedrunning retries.
 
 ---
 
-## 🛠️ Recent Updates (v1.1 Patch)
+## 🛠️ Recent Updates (v1.2 Patch)
 
-*   **Physics Overhaul:** Fixed a critical bug with terminal velocity capping that caused the player to instantly lose upward momentum on SpringPads (the "shocker" glitch). Velocity capping now properly preserves upward momentum.
-*   **Level 6 Rebalanced:** Adjusted the geometry in Level 6 (Slippery Slopes). The final jump is now physically possible, and the falling drop trap has been raised to prevent unavoidable mid-air snipes.
-*   **Level 5 Redesign:** The SpringPad has been safely isolated onto its own middle platform, keeping it far away from the Mimic Goal's trigger radius to prevent accidental unfair deaths.
-*   **Level 8 Support:** Added a solid structural support beneath the floating SpringPad in the Grand Finale.
+*   **Pop-Up Troll Spikes:** Spikes now wait hidden beneath the ground and launch upwards to skewer the player upon detection!
+*   **Air Dash Mechanic:** You can now press `LSHIFT`, `RSHIFT`, or `Z` to perform a high-speed dash (ground or mid-air) to dodge spikes or cross wide gaps.
+*   **Collectible Coins:** Added glowing, animated coins to every level. Your total collected coins are tracked in the top HUD and saved permanently!
+*   **Smooth Screen Transitions:** The jarring instant-level-resets have been replaced with a stylish circular fade-in/fade-out transition.
+*   **Cleaned up Visuals:** Removed the excessive glow effects to improve visual clarity while preserving the polished dynamic animations.
 
 ---
 
@@ -55,6 +58,7 @@ Can you survive all 8 levels, or will you succumb to the devious level design?
 | **Move Left** | `A` | `Left Arrow` |
 | **Move Right**| `D` | `Right Arrow` |
 | **Jump**      | `W` | `Space` / `Up Arrow` |
+| **Dash**      | `LSHIFT` / `RSHIFT` | `Z` |
 | **Quick Restart Level** | `R` | — |
 | **Pause / Resume** | `ESC` | `P` |
 | **Toggle Sound (SFX)** | `M` | — |
